@@ -5011,6 +5011,8 @@ function startReader() {
   setCamSt('🔫 Čtečka připravena');
   setStatus(invMode ? '📋 Inventura – naskenuj kód majetku čtečkou'
     : (myDevMode ? '📱 myDevices – naskenuj IoT ID čtečkou'
+      : (snOn() && snDoc) ? '🔫 Čtečka připravena · S/N k dokladu ' + snDoc.num + ' – naskenuj EAN produktu, pak sériová čísla' + snDocProgress()
+      : snOn() ? '🔫 Čtečka připravena · EAN + lokace + S/N – naskenuj LOKACI'
       : '✅ Čtečka připravena' + (eanIntl && eanCount ? ' · Mezinárodka' : (useLocation ? ' · EAN + Lokace' : ' · EAN'))));
   updateScanBtn();
   setTimeout(focusWedge, 50);

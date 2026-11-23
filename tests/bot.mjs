@@ -408,6 +408,25 @@ function watch(page, bag) {
     await s.evaluate(() => { try { switchAppMode('wms'); } catch (e) {} });
   }, s);
 
+  // ---- S/N scanning hardwarovou čtečkou (wedge = rychlé klávesy + Enter) ----
+  await step('S/N scanning čtečkou', async () => {
+    must(rc && rc.num, 'příjem neexistuje');
+    const wedge = async c => { await s.keyboard.type(c, { delay: 8 }); await s.keyboard.press('Enter'); await sleep(900); };
+    await s.evaluate(() => { try { localStorage.setItem('prg_scn_input', 'reader'); } catch (e) {} inputMode = 'reader'; try { stopCam(); } catch (e) {} updateInputToggle && updateInputToggle(); try { if (appMode !== 'inventura') switchAppMode('inventura'); } catch (e) {} ['modal-inv-source', 'modal-hub-inv', 'mode-select-screen'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = 'none'; }); invPick('sn'); });
+    await s.waitForSelector('#modal-sn-doc', { state: 'visible', timeout: 8000 });
+    await sleep(400);
+    await wedge(rc.num); await sleep(2500);
+    const st = await s.evaluate(() => ({ on: snOn(), doc: snDoc && snDoc.num, mode: inputMode, ready: typeof readerActive === 'function' && readerActive(), status: statusBar.textContent }));
+    must(st.on && st.doc === rc.num, 'čtečka: číslo dokladu nepřevzato ' + JSON.stringify(st));
+    if (!st.ready) { await s.evaluate(() => { try { startScan && startScan(); } catch (e) {} }); await sleep(1500); }
+    const sn1 = 'SNRD' + ctx.run + 'A', sn2 = 'SNRD' + ctx.run + 'B';
+    await wedge('2999000000011'); await wedge(sn1); await wedge(sn2); await wedge(sn2);
+    const r = await s.evaluate(() => ({ rows: rows.map(x => ({ ean: x.ean, loc: x.loc, qty: x.qty })), ready: readerActive(), status: statusBar.textContent }));
+    must(r.rows.length === 1 && r.rows[0].qty === 2 && r.rows[0].ean === '2999000000011', 'čtečka: ' + JSON.stringify(r));
+    await s.evaluate(() => finishEanCount()); await sleep(1500);
+    await s.evaluate(() => { try { localStorage.setItem('prg_scn_input', 'camera'); } catch (e) {} inputMode = 'camera'; try { stopCam(); } catch (e) {} try { switchAppMode('wms'); } catch (e) {} });
+  }, s);
+
   await step('Scanner: bez chyb v prohlížeči', async () => { must(!serr.length, serr.slice(0, 4).join(' | ')); }, s);
 
   // data robota v DC 99 se schvalne nemazou - Jan si je prohlizi na webu
