@@ -1684,7 +1684,17 @@ function prgFetch(input, init) {
   if (init.signal) { try { if (init.signal.aborted) ctl.abort(); else init.signal.addEventListener('abort', function(){ ctl.abort(); }); } catch(e) {} }
   return fetch(input, Object.assign({}, init, { signal: ctl.signal })).finally(function(){ clearTimeout(t); });
 }
-var supa = supabase.createClient(SUPA_URL, SUPA_KEY, { global: { fetch: prgFetch } });
+// Zámek přihlášení jen v paměti této stránky: výchozí zámek prohlížeče (navigator.locks) se na Androidu
+// občas zasekne (uspaná karta) a pak visí VŠECHNY dotazy – fronta se neodesílá, i když je síť.
+var _authLk = Promise.resolve();
+function prgAuthLock(name, acquireTimeout, fn) {
+  var run = _authLk.then(function(){
+    return Promise.race([Promise.resolve().then(fn), new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('auth lock timeout')); }, 20000); })]);
+  });
+  _authLk = run.catch(function(){});
+  return run;
+}
+var supa = supabase.createClient(SUPA_URL, SUPA_KEY, { global: { fetch: prgFetch }, auth: { lock: prgAuthLock } });
 
 // ── Offline režim: fronta neodeslaných záznamů v zařízení (IndexedDB, záložně localStorage) ──
 var OB = { db: null, mem: null, chain: Promise.resolve(), count: 0, timer: null };
@@ -1770,7 +1780,10 @@ function obLogGet() { try { return JSON.parse(localStorage.getItem('prg_outbox_l
 function obLog(kind, msg) { var l = obLogGet(); l.unshift({ t: new Date().toISOString(), kind: kind, msg: msg }); try { localStorage.setItem('prg_outbox_log', JSON.stringify(l.slice(0, 50))); } catch(e) {} }
 var OB_LABEL = { scan: 'sken', inv_found: 'inventura – nalezeno', inv_newloc_item: 'inventura – nové umístění', inv_newloc_extra: 'inventura – nové umístění', inv_extra: 'inventura – přebývá', inv_list_active: 'inventura – zahájení', inv_complete: 'inventura – uzavření', inv_ean_start: 'inventura EAN – zahájení', inv_ean_finish: 'inventura EAN – uzavření', rpc: 'WMS úloha', exception: 'výjimka / foto', print: 'tisk' };
 
-async function obExec(op) {
+function obExec(op) {   // jeden záznam nesmí zablokovat frontu: po 30 s se bere jako „bez spojení“ a zkusí se znovu
+  return Promise.race([obExecRaw(op), new Promise(function(res){ setTimeout(function(){ res({ s: 'net', msg: 'timeout' }); }, 30000); })]);
+}
+async function obExecRaw(op) {
   try {
     var r;
     if (op.kind === 'scan') {
@@ -1883,7 +1896,11 @@ async function obDoFlush() {
   await obBadgeRefresh();
   return results;
 }
-function obFlush() { OB.chain = OB.chain.then(obDoFlush, obDoFlush); OB.chain.then(function(){ setTimeout(deviceBeat, 500); }); return OB.chain; }
+function obFlush() {
+  // když se předchozí odesílání zaseklo (víc než 2 min), začni znovu – záznamy mají client_uid, duplicita nevznikne
+  if (OB.flushAt && Date.now() - OB.flushAt > 120000) { OB.chain = Promise.resolve(); }
+  OB.flushAt = OB.flushAt || Date.now();
+  OB.chain = OB.chain.then(obDoFlush, obDoFlush).then(function(r){ OB.flushAt = 0; return r; }, function(e){ OB.flushAt = 0; return {}; }); OB.chain.then(function(){ setTimeout(deviceBeat, 500); }); return OB.chain; }
 // ── Přehled zařízení (web Uživatelé → Zařízení): verze, neodeslané záznamy, poslední spojení ──
 var DEVICE_ID = (function(){ try { var d = localStorage.getItem('prg_device_id'); if (!d) { d = 'DEV-' + Math.random().toString(36).slice(2, 8).toUpperCase(); localStorage.setItem('prg_device_id', d); } return d; } catch(e) { return 'DEV-?'; } })();
 function deviceLabel() { try { return localStorage.getItem('prg_device_label') || ''; } catch(e) { return ''; } }
@@ -2117,7 +2134,7 @@ var currentUser = '';
 var useLocation = false;
 var eanIntl = false;
 var intlSeen = {}, intlFull = null; // Mezinárodka: už naskenované celé štítky (s +pořadím)    // Mezinárodka: z kódu se bere jen část před „+“ (číslo zásilky bez pořadí kusu)
-var APP_VERSION = '5-70';
+var APP_VERSION = '5-71';
 var eanCount = false;   // Inventory Tool: počítání EAN (s lokací nebo bez)
 var eanSession = null;  // session_uid volné inventury EAN – na serveru jako řádek inventory_lists (kind ean / ean_loc)
 var expectingLoc = false;
