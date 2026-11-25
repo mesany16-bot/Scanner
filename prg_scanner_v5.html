@@ -2134,7 +2134,7 @@ var currentUser = '';
 var useLocation = false;
 var eanIntl = false;
 var intlSeen = {}, intlFull = null; // Mezinárodka: už naskenované celé štítky (s +pořadím)    // Mezinárodka: z kódu se bere jen část před „+“ (číslo zásilky bez pořadí kusu)
-var APP_VERSION = '5-71';
+var APP_VERSION = '5-72';
 var eanCount = false;   // Inventory Tool: počítání EAN (s lokací nebo bez)
 var eanSession = null;  // session_uid volné inventury EAN – na serveru jako řádek inventory_lists (kind ean / ean_loc)
 var expectingLoc = false;
@@ -4775,11 +4775,12 @@ async function handleKitCode(code) {
   var c = String(code || '').trim().toUpperCase();
   if (!c) return;
   if (!kitCodeOk(c)) { soundBadCode(); setStatus('⛔ ' + c + ' – kód musí začínat SN nebo MAT'); return; }
-  if (kitSeen[c]) { buzz(); setStatus('⚠️ Kód ' + c + ' už je v sadě #' + kitSeen[c].no + ' (' + kitSeen[c].t + ') – nepočítá se znovu'); return; }
+  // unikátní jsou jen sériová čísla (SN…); materiálové kódy (MAT…) se v sadách opakují
+  if (/^SN/.test(c) && kitSeen[c]) { buzz(); setStatus('⚠️ Kód ' + c + ' už je v sadě #' + kitSeen[c].no + ' (' + kitSeen[c].t + ') – nepočítá se znovu'); return; }
   if (!kitCur) { kitCur = { id: obUid(), no: kitSets.length ? kitSets[kitSets.length - 1].no + 1 : 1, parts: {}, _t: Date.now() }; kitSets.push(kitCur); }
   var part = KIT_PARTS[kitStep()];
   kitCur.parts[part.k] = c; kitCur._t = Date.now();
-  kitSeen[c] = { no: kitCur.no, t: part.t };
+  if (/^SN/.test(c)) kitSeen[c] = { no: kitCur.no, t: part.t };
   kitSend(kitCur, part.k, c, 1);
   if (kitStep() === KIT_PARTS.length) {
     beepOk(); setStatus('✅ Sada #' + kitCur.no + ' kompletní' + (KIT_PARTS.length > 1 ? ' · naskenuj KÓD 1 další sady' : ''));
