@@ -56,12 +56,15 @@ async function openFactorify(listId){
   var incomplete=rows.filter(function(r){return r['Kompletní']==='NE';}).length;
   var n=0; sets.forEach(function(s){n+=s.length;});
   var text=sets.map(function(s,i){return '# sada '+(i+1)+'\n'+s.join('\n');}).join('\n\n');
-  window.__prgFactText=text;
+  window.__prgFactSets=sets; window.__prgFactText=text;
   var m=document.getElementById('modal-fact');
   if(!m){m=document.createElement('div');m.id='modal-fact';m.className='modal-backdrop';document.body.appendChild(m);}
   m.innerHTML='<div class="modal-box" style="max-width:620px"><div class="modal-header"><h3>🏭 Do Factorify</h3><button class="modal-close" onclick="document.getElementById(\'modal-fact\').style.display=\'none\'">✕</button></div>'
    +'<div class="modal-body" style="font-size:14px;line-height:1.55">'
    +'<p><b>'+sets.length+' sad · '+n+' kódů</b> z inventury „'+String(L.name||'').replace(/</g,'&lt;')+'“'+(incomplete?' · <span style="color:var(--danger)">'+incomplete+' sad není kompletních</span>':'')+'</p>'
+   +'<div style="margin:8px 0 12px;padding:10px;border:1px dashed var(--border,#ccc);border-radius:8px"><label style="font-size:12.5px;color:var(--muted)">Doplnit ke každé sadě kódy (za naskenované, oddělené čárkou nebo mezerou) – např. když se skenovalo jen S/N:</label>'
+   +'<input id="fact-add" placeholder="MAT-28793, MAT-29062, MAT-1167" oninput="factBuild()" style="width:100%;box-sizing:border-box;margin-top:5px;padding:7px 9px;border:1.5px solid var(--border,#ccc);border-radius:7px;font-family:monospace">'
+   +'<div id="fact-sum" style="font-size:12.5px;margin-top:5px;color:var(--muted)"></div></div>'
    +'<ol style="padding-left:20px;margin:10px 0">'
    +'<li style="margin-bottom:10px"><b>Jednou:</b> přetáhni tlačítko <a id="fact-bm" style="display:inline-block;padding:5px 12px;border-radius:7px;background:#0a7c4e;color:#fff;font-weight:700;text-decoration:none;cursor:grab">🔫 PRG sken</a> myší na lištu záložek (Ctrl+Shift+B ji zobrazí).</li>'
    +'<li style="margin-bottom:10px"><button class="btn btn-primary btn-sm" onclick="factCopy(0)">📋 Zkopírovat kódy</button> <span id="fact-msg" style="color:var(--muted);font-size:12px"></span></li>'
@@ -71,7 +74,13 @@ async function openFactorify(listId){
    +'</div></div>';
   document.getElementById('fact-bm').setAttribute('href', prgScanBookmarklet());
   document.getElementById('fact-bm').onclick=function(e){e.preventDefault();toast('Záložku přetáhni myší na lištu záložek, neklikej');};
-  m.style.display='flex';
+  m.style.display='flex'; factBuild();
+}
+function factBuild(){
+  var add=String((document.getElementById('fact-add')||{}).value||'').split(/[\s,;]+/).map(function(x){return x.trim();}).filter(Boolean);
+  var sets=(window.__prgFactSets||[]).map(function(s){return s.concat(add);}), n=0; sets.forEach(function(s){n+=s.length;});
+  window.__prgFactText=sets.map(function(s,i){return '# sada '+(i+1)+'\n'+s.join('\n');}).join('\n\n');
+  var el=document.getElementById('fact-sum'); if(el)el.innerHTML='Odešle se <b>'+sets.length+' sad · '+n+' kódů</b>'+(sets[0]?' · 1. sada: '+sets[0].join(' → '):'');
 }
 async function factCopy(consoleMode){
   var t=consoleMode?prgScanConsole(window.__prgFactText||''):(window.__prgFactText||'');
