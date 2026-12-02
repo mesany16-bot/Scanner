@@ -2134,7 +2134,7 @@ var currentUser = '';
 var useLocation = false;
 var eanIntl = false;
 var intlSeen = {}, intlFull = null; // Mezinárodka: už naskenované celé štítky (s +pořadím)    // Mezinárodka: z kódu se bere jen část před „+“ (číslo zásilky bez pořadí kusu)
-var APP_VERSION = '5-72';
+var APP_VERSION = '5-73';
 var eanCount = false;   // Inventory Tool: počítání EAN (s lokací nebo bez)
 var eanSession = null;  // session_uid volné inventury EAN – na serveru jako řádek inventory_lists (kind ean / ean_loc)
 var expectingLoc = false;
@@ -4582,6 +4582,7 @@ async function snDocGo(code) {
   } else {
     var skus = {};
     (doc.items || []).forEach(function(x){ var k = String(x.sku || '').trim().toUpperCase(); if (!k) return; skus[k] = 1; doc.codes[k] = k; doc.exp += Number(x.quantity || 0); });
+    doc.skuCnt = Object.keys(skus).length;
     try {
       var ks = Object.keys(skus);
       if (ks.length) {
@@ -4592,10 +4593,28 @@ async function snDocGo(code) {
     delete doc.items;
   }
   closeModal('modal-sn-doc');
+  var nCodes = Object.keys(doc.codes).length;
+  var cfg = await tkLineSheet({ title: '🏷️ S/N · ' + tkEsc(doc.num), sub: doc.type ? (doc.type === 'receipt' ? 'Příjem' : 'Výdejka') + (doc.exp ? ' · na dokladu ' + doc.exp + ' ks' : '') : 'Doklad mimo WMS',
+    fields: [
+      { k: 'ean', label: 'Budeš skenovat i EAN produktu?', opts: [['1', 'Ano – nejdřív EAN, pak jeho S/N'], ['0', 'Ne – jen sériová čísla']], v: '1' },
+      { k: 'eanCnt', label: 'Kolik různých EAN (produktů)?', num: true, v: nCodes && doc.type ? Math.max(1, (doc.skuCnt || 1)) : 1 },
+      { k: 'total', label: 'Kolik zařízení celkem (ks)?', num: true, v: doc.exp || '', req: true, focus: true, ph: 'např. 24' }
+    ],
+    okText: '▶️ Začít skenovat',
+    validate: function(v){ var t = Number(v.total); if (!(t > 0) || Math.round(t) !== t) return 'Zadej celkový počet zařízení (celé číslo)'; if (v.ean === '1' && !(Number(v.eanCnt) >= 1)) return 'Zadej počet EAN (aspoň 1)'; return ''; } });
+  if (!cfg) { showInvMenu(); return; }
+  doc.useEan = cfg.ean === '1'; doc.eanCnt = doc.useEan ? Math.round(Number(cfg.eanCnt) || 1) : 0; doc.exp = Math.round(Number(cfg.total));
   startEanCount(false, false, true, false, doc);
 }
 function snDocCount() { return rows.reduce(function(a, r){ return a + r.qty; }, 0); }
-function snDocProgress() { return snDoc && snDoc.exp ? ' · ' + snDocCount() + ' / ' + snDoc.exp + ' ks' : ''; }
+function snDocProgress() { if (!snDoc || !snDoc.exp) return ''; var n = snDocCount(), z = snDoc.exp - n; return ' · ' + n + ' / ' + snDoc.exp + ' ks' + (z > 0 ? ' · zbývá ' + z : z === 0 ? ' · ✅ hotovo' : ' · ⚠️ ' + (-z) + ' navíc'); }
+function snDocEans() { var e = {}; rows.forEach(function(r){ if (r.ean && r.qty > 0) e[r.ean] = 1; }); return Object.keys(e); }
+function snDocAfterAdd() {
+  if (!snDoc || !snDoc.exp) return;
+  var n = snDocCount();
+  if (n === snDoc.exp) { beepOk(); setTimeout(beepOk, 180); setStatus('✅ Hotovo – naskenováno všech ' + n + ' zařízení k dokladu ' + snDoc.num + ' · zkontroluj seznam a dej Dokončit'); }
+  else if (n > snDoc.exp) { beepWarn(); }
+}
 function snOn() { return eanCount && snMode && !intlV; }
 function gtinValid(c) {
   if (!/^(\d{8}|\d{12,14})$/.test(c)) return false;
@@ -4643,18 +4662,26 @@ function snPillClick() {
 async function handleSnCode(code) {
   var c = String(code || '').trim().toUpperCase();
   if (!c) return;
+  if (snDoc && !snDoc.useEan) {
+    // jen sériová čísla, bez EAN
+    if (snSeen[c]) { buzz(); setStatus('⚠️ S/N ' + c + ' už bylo naskenováno – nepočítá se znovu' + snDocProgress()); return; }
+    snAddPiece('', snDoc.num, c); snDocAfterAdd();
+    return;
+  }
   if (snDoc) {
     // S/N k dokladu: první kód (nebo známý EAN/SKU dokladu) = produkt, ostatní = S/N
     if (snDoc.codes[c] || snIsProduct(c) || !snProduct) {
       if (c === snProduct) { beepOk(); setStatus('📦 Produkt ' + c + ' už je nastaven · skenuj S/N' + snDocProgress()); return; }
       var inDoc = !snDoc.type || !Object.keys(snDoc.codes).length || !!snDoc.codes[c];
+      var eans = snDocEans(), isNew = eans.indexOf(c) < 0;
+      if (isNew && snDoc.eanCnt && eans.length >= snDoc.eanCnt && !confirm('Plánoval jsi ' + snDoc.eanCnt + ' EAN a tohle by byl ' + (eans.length + 1) + '. (' + c + ') Přidat i tak?')) { beepWarn(); setStatus('⏸ EAN ' + c + ' nepřidán · produkt zůstává ' + (snProduct || '–')); return; }
       if (inDoc) beepOk(); else beepWarn();
       snSetProduct(c);
-      setStatus('📦 Produkt: ' + c + (snDoc.codes[c] && snDoc.codes[c] !== c ? ' (SKU ' + snDoc.codes[c] + ')' : '') + (inDoc ? '' : ' ⚠️ NENÍ na dokladu ' + snDoc.num) + ' · teď skenuj S/N' + snDocProgress());
+      setStatus('📦 EAN ' + (isNew ? eans.length + 1 : eans.indexOf(c) + 1) + (snDoc.eanCnt ? '/' + snDoc.eanCnt : '') + ': ' + c + (snDoc.codes[c] && snDoc.codes[c] !== c ? ' (SKU ' + snDoc.codes[c] + ')' : '') + (inDoc ? '' : ' ⚠️ NENÍ na dokladu ' + snDoc.num) + ' · teď skenuj S/N' + snDocProgress());
       return;
     }
     if (snSeen[c]) { buzz(); setStatus('⚠️ S/N ' + c + ' už bylo naskenováno (' + snSeen[c] + ') – nepočítá se znovu'); return; }
-    snAddPiece(snProduct, snDoc.num, c);
+    snAddPiece(snProduct, snDoc.num, c); snDocAfterAdd();
     return;
   }
   // lokace
@@ -4679,7 +4706,7 @@ async function handleSnCode(code) {
 function snAddPiece(ean, loc, sn) {
   var row = rows.find(function(r){ return r.ean === ean && r.loc === loc; });
   if (!row) { row = { ean: ean, loc: loc, qty: 0, sns: [], user: currentUser, timestamps: [] }; rows.push(row); }
-  row.qty++; row.timestamps.push(nowStr()); if (sn) row.sns.push(sn);
+  row.qty++; row._t = Date.now(); row.timestamps.push(nowStr()); if (sn) row.sns.push(sn);
   if (sn) snSeen[sn] = ean + ' / ' + loc;
   snLog.push({ ean: ean, loc: loc, sn: sn });
   sendScan({ ean: ean, location: loc, quantity: 1, serial_no: sn || null, placement_mode: snDoc ? 'inv_doc_sn' : 'inv_ean_loc_sn', inv_session: eanSession });
@@ -4698,6 +4725,37 @@ function snRemoveLast(row) {
   setStatus('↩️ Odebráno: ' + row.ean + (sn ? ' · S/N ' + sn : '') + ' → ' + row.qty + ' ks');
   renderTable();
   if (snDoc) updateRoomPill();
+}
+function snRemoveSn(row, sn) {   // odebere jedno konkrétní S/N (nebo kus bez S/N, když sn == null)
+  var j = sn != null ? row.sns.indexOf(sn) : -1;
+  if (j >= 0) row.sns.splice(j, 1);
+  row.qty = Math.max(0, row.qty - 1);
+  if (sn) delete snSeen[sn];
+  for (var i = snLog.length - 1; i >= 0; i--) if (snLog[i].ean === row.ean && snLog[i].loc === row.loc && snLog[i].sn === sn) { snLog.splice(i, 1); break; }
+  sendScan({ ean: row.ean, location: row.loc, quantity: -1, serial_no: sn || null, placement_mode: snDoc ? 'inv_doc_sn' : 'inv_ean_loc_sn', inv_session: eanSession });
+  if (row.qty <= 0) rows.splice(rows.indexOf(row), 1);
+}
+async function snEditSn(ri, si) {
+  var row = rows[ri]; if (!row) return;
+  var old = row.sns[si]; if (old == null) return;
+  var v = await tkLineSheet({ title: '✏️ Oprava S/N', sub: (row.ean ? 'EAN ' + tkEsc(row.ean) + ' · ' : '') + tkEsc(row.loc),
+    fields: [{ k: 'sn', label: 'Sériové číslo', v: old, req: true, focus: true }], okText: '💾 Uložit', extra: '🗑 Smazat toto S/N',
+    validate: function(x){ var n = String(x.sn || '').trim().toUpperCase(); if (!n) return 'S/N nesmí být prázdné'; if (n !== old && snSeen[n]) return 'S/N ' + n + ' už v seznamu je'; return ''; } });
+  if (!v) return;
+  if (v._extra) {
+    if (!confirm('Smazat S/N ' + old + '?')) return;
+    snRemoveSn(row, old); setStatus('🗑 Smazáno S/N ' + old + snDocProgress());
+  } else {
+    var n = String(v.sn).trim().toUpperCase();
+    if (n === old) return;
+    // na serveru: starý kus -1, nový +1 (sčítá se podle S/N)
+    sendScan({ ean: row.ean, location: row.loc, quantity: -1, serial_no: old, placement_mode: snDoc ? 'inv_doc_sn' : 'inv_ean_loc_sn', inv_session: eanSession });
+    sendScan({ ean: row.ean, location: row.loc, quantity: 1, serial_no: n, placement_mode: snDoc ? 'inv_doc_sn' : 'inv_ean_loc_sn', inv_session: eanSession });
+    row.sns[si] = n; delete snSeen[old]; snSeen[n] = row.ean + ' / ' + row.loc;
+    snLog.forEach(function(e){ if (e.ean === row.ean && e.loc === row.loc && e.sn === old) e.sn = n; });
+    beepOk(); setStatus('✏️ S/N ' + old + ' → ' + n);
+  }
+  renderTable(); if (snDoc) updateRoomPill();
 }
 function snUndo() {
   if (!snLog.length) { setStatus('Není co vrátit'); return; }
@@ -4721,7 +4779,29 @@ function snShowSerials(idx) {
   var row = rows[idx]; if (!row) return;
   alert(row.ean + ' · ' + row.loc + ' · ' + row.qty + ' ks\n\nS/N:\n' + (row.sns.length ? row.sns.join('\n') : '(žádná)') + (row.qty > row.sns.length ? '\n+ ' + (row.qty - row.sns.length) + ' ks bez S/N' : ''));
 }
+function renderSnDocTable() {
+  var empty = document.getElementById('empty-state'), table = document.getElementById('main-table'), tbody = document.getElementById('tableBody');
+  var n = snDocCount(), z = snDoc.exp ? snDoc.exp - n : null;
+  document.getElementById('table-head-row').innerHTML = '<th style="width:42px">#</th><th>Sériové číslo' + (snDoc.useEan ? ' / EAN' : '') + '</th><th style="text-align:right;white-space:nowrap">'
+    + (snDoc.exp ? '<span style="font-weight:800;color:' + (z === 0 ? '#0a7c4e' : z < 0 ? '#c0392b' : 'inherit') + '">' + n + '/' + snDoc.exp + '</span> ' : '') + '<button class="qty-btn" title="Vrátit poslední sken" onclick="snUndo()">↩️</button></th>';
+  if (!rows.length) { empty.style.display = 'block'; table.style.display = 'none'; return; }
+  empty.style.display = 'none'; table.style.display = 'table';
+  var order = rows.map(function(r, i){ return i; }).sort(function(a, b){ return (rows[b]._t || 0) - (rows[a]._t || 0) || b - a; });
+  var html = '', no = n;
+  order.forEach(function(i){
+    var r = rows[i];
+    if (snDoc.useEan) html += '<tr style="background:' + (r.ean === snProduct ? '#e8f6ef' : '#f3f5f8') + '"><td colspan="3" style="font-weight:800;padding:6px 8px">📦 ' + escHtml(r.ean || '(bez EAN)') + ' · ' + r.qty + ' ks</td></tr>';
+    for (var j = r.sns.length - 1; j >= 0; j--) {
+      html += '<tr><td style="color:var(--muted);text-align:right;padding-right:6px">' + (no--) + '</td><td class="ean-cell" style="font-family:monospace;font-size:15px;word-break:break-all">' + escHtml(r.sns[j]) + '</td>'
+        + '<td class="acts-cell" style="text-align:right"><button class="qty-btn" title="Opravit / smazat" onclick="snEditSn(' + i + ',' + j + ')">✏️</button></td></tr>';
+    }
+    if (r.qty > r.sns.length) html += '<tr><td></td><td style="color:var(--muted)">+ ' + (r.qty - r.sns.length) + ' ks bez S/N</td><td></td></tr>';
+  });
+  tbody.innerHTML = html;
+  document.getElementById('table-area').scrollTop = 0;
+}
 function renderSnTable() {
+  if (snDoc) { renderSnDocTable(); return; }
   var empty = document.getElementById('empty-state'), table = document.getElementById('main-table'), tbody = document.getElementById('tableBody');
   document.getElementById('table-head-row').innerHTML = '<th>Produkt / S/N</th><th>' + (snDoc ? 'Doklad' : 'Lokace') + '</th><th style="text-align:center">Ks</th><th style="text-align:right"><button class="qty-btn" title="Vrátit poslední sken" onclick="snUndo()">↩️</button></th>';
   if (!rows.length) { empty.style.display = 'block'; table.style.display = 'none'; return; }
