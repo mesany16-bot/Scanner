@@ -416,7 +416,7 @@ function watch(page, bag) {
     must(sc.every(x => x.placement_mode === 'inv_doc_sn' && x.location === rc.num) && net[sn1] === 1 && net[sn3] === 1 && !net[sn2], 'skeny na serveru: ' + JSON.stringify(net));
     const li = await db(sid => supa.from('inventory_lists').select('kind,name').eq('session_uid', sid).single().then(x => x.data), r.sid);
     must(li && li.kind === 'doc_sn' && li.name.indexOf(rc.num) >= 0, 'seznam: ' + JSON.stringify(li));
-    await s.evaluate(() => finishEanCount()); await sleep(1500);
+    s.evaluate(() => finishEanCount()); await s.waitForSelector('button[data-n]', { timeout: 8000 }); await s.click('button[data-n]'); await sleep(1200);
     await s.evaluate(() => { try { switchAppMode('wms'); } catch (e) {} });
   }, s);
 
@@ -437,8 +437,35 @@ function watch(page, bag) {
     await wedge(sn1); await wedge(sn2); await wedge(sn2);
     const r = await s.evaluate(() => ({ rows: rows.map(x => ({ ean: x.ean, loc: x.loc, qty: x.qty })), ready: readerActive(), status: statusBar.textContent }));
     must(r.rows.length === 1 && r.rows[0].qty === 2 && r.rows[0].ean === '' && /hotovo/i.test(r.status), 'čtečka bez EAN: ' + JSON.stringify(r));
-    await s.evaluate(() => finishEanCount()); await sleep(1500);
+    s.evaluate(() => finishEanCount()); await s.waitForSelector('button[data-n]', { timeout: 8000 }); await s.click('button[data-n]'); await sleep(1200);
     await s.evaluate(() => { try { localStorage.setItem('prg_scn_input', 'camera'); } catch (e) {} inputMode = 'camera'; try { stopCam(); } catch (e) {} try { switchAppMode('wms'); } catch (e) {} });
+  }, s);
+
+  // ---- Průša dobalování: objednávka + cíl, úprava sady, Ano/Ne u CSV ----
+  await step('Průša dobalování', async () => {
+    await s.evaluate(() => { try { localStorage.setItem('prg_scn_input', 'camera'); } catch (e) {} inputMode = 'camera'; try { if (appMode !== 'inventura') switchAppMode('inventura'); } catch (e) {} ['modal-inv-source', 'modal-hub-inv', 'mode-select-screen', 'modal-cust'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = 'none'; }); custPick('prusa'); });
+    await s.waitForSelector('#modal-prusa-n', { state: 'visible', timeout: 8000 });
+    await s.evaluate(() => { const r = document.getElementById('prusa-n'); r.value = 2; }); await s.fill('#prusa-order', 'obj-bot-' + ctx.run); await s.fill('#prusa-target', '1');
+    await s.evaluate(() => prusaStart()); await sleep(1500);
+    const sn = 'SNPB' + ctx.run, sn2 = 'SNPC' + ctx.run;
+    await type(sn); await type('MAT-1167');
+    let k = await s.evaluate(() => ({ full: kitFull(), order: kitOrder, target: kitTarget, status: statusBar.textContent, sets: kitSets.map(x => x.parts) }));
+    must(k.full === 1 && k.order === ('OBJ-BOT-' + ctx.run).toUpperCase() && k.target === 1 && /Cíl splněn/.test(k.status), 'průša: ' + JSON.stringify(k));
+    s.evaluate(() => kitEditSet(1));
+    await s.waitForSelector('#tk-sheet #tkf-P1', { state: 'visible', timeout: 5000 });
+    await s.fill('#tkf-P1', sn2); await s.click('#tk-ok'); await sleep(800);
+    k = await s.evaluate(() => ({ sets: kitSets.map(x => x.parts), seen: Object.keys(kitSeen), sid: eanSession }));
+    must(k.sets.length === 1 && k.sets[0].P1 === sn2 && k.sets[0].P2 === 'MAT-1167' && k.seen.indexOf(sn) < 0 && k.seen.indexOf(sn2) >= 0, 'úprava sady: ' + JSON.stringify(k));
+    await sleep(3000);
+    const sc = await db(sid => supa.from('scans').select('ean,quantity').eq('inv_session', sid).then(x => x.data || []), k.sid);
+    const net = {}; sc.forEach(x => { net[x.ean] = (net[x.ean] || 0) + x.quantity; });
+    must(net[sn2] === 1 && !net[sn] && net['MAT-1167'] === 1, 'průša na serveru: ' + JSON.stringify(net));
+    s.evaluate(() => invEndFinish ? (document.getElementById('modal-inv-end') && null, finishEanCount()) : 0);
+    await s.waitForSelector('button[data-n]', { timeout: 8000 });
+    const btns = await s.$$eval('.modal-backdrop button[data-y], .modal-backdrop button[data-n]', b => b.map(x => x.textContent.trim()));
+    must(btns.length === 2 && /Ano/.test(btns[0]) && /Ne/.test(btns[1]), 'CSV dotaz: ' + JSON.stringify(btns));
+    await s.click('button[data-n]'); await sleep(1200);
+    await s.evaluate(() => { try { switchAppMode('wms'); } catch (e) {} });
   }, s);
 
   await step('Scanner: bez chyb v prohlížeči', async () => { must(!serr.length, serr.slice(0, 4).join(' | ')); }, s);

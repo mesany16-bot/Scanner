@@ -1342,6 +1342,8 @@ U SKU|For SKU|Pri SKU|Для SKU|Dla SKU|Voor SKU|Bei SKU|Pentru SKU|Az SKU-nál
     <input type="range" id="prusa-n" min="1" max="10" step="1" value="3" style="width:100%;margin:10px 0 2px;accent-color:#8e44ad;height:34px" oninput="document.getElementById('prusa-n-val').textContent=this.value">
     <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:12px"><span>1</span><span>5</span><span>10</span></div>
     <p style="font-size:12.5px;color:var(--muted)">Každý kód musí začínat <b>SN</b> nebo <b>MAT</b>.</p>
+    <input id="prusa-order" type="text" placeholder="Číslo objednávky (nepovinné)" autocomplete="off" autocapitalize="characters" spellcheck="false" style="margin-bottom:8px">
+    <input id="prusa-target" type="number" inputmode="numeric" min="1" placeholder="Cílový počet sad (nepovinné)" style="margin-bottom:12px">
     <button class="modal-btn" style="background:#8e44ad" onclick="prusaStart()">▶ Začít</button>
     <button class="modal-btn secondary" onclick="closeModal('modal-prusa-n');showCustMenu()">⬅️ Zpět</button>
   </div>
@@ -2134,7 +2136,7 @@ var currentUser = '';
 var useLocation = false;
 var eanIntl = false;
 var intlSeen = {}, intlFull = null; // Mezinárodka: už naskenované celé štítky (s +pořadím)    // Mezinárodka: z kódu se bere jen část před „+“ (číslo zásilky bez pořadí kusu)
-var APP_VERSION = '5-73';
+var APP_VERSION = '5-74';
 var eanCount = false;   // Inventory Tool: počítání EAN (s lokací nebo bez)
 var eanSession = null;  // session_uid volné inventury EAN – na serveru jako řádek inventory_lists (kind ean / ean_loc)
 var expectingLoc = false;
@@ -3086,11 +3088,14 @@ function custPick(what) {
   if (rt) { invPick('kit'); return; }
   var n = 3; try { n = parseInt(localStorage.getItem('prg_prusa_n') || '3', 10) || 3; } catch(e) {}
   document.getElementById('prusa-n').value = n; document.getElementById('prusa-n-val').textContent = n;
+  document.getElementById('prusa-order').value = ''; document.getElementById('prusa-target').value = '';
   document.getElementById('modal-prusa-n').style.display = 'flex';
 }
 function prusaStart() {
   var n = parseInt(document.getElementById('prusa-n').value, 10) || 3;
   try { localStorage.setItem('prg_prusa_n', String(n)); } catch(e) {}
+  kitOrder = String(document.getElementById('prusa-order').value || '').trim().toUpperCase();
+  kitTarget = Math.max(0, parseInt(document.getElementById('prusa-target').value, 10) || 0);
   closeModal('modal-prusa-n');
   kitSetN(n);
   startEanCount(false, false, false, true);
@@ -4478,10 +4483,21 @@ function openInvEnd() {
   document.getElementById('inv-end-summary').innerHTML = html;
   document.getElementById('modal-inv-end').style.display = 'flex';
 }
-function invEndFinish() {
+function ynAsk(title, text) {   // dotaz jen s tlačítky Ano / Ne
+  return new Promise(function(res){
+    var w = document.createElement('div'); w.className = 'modal-backdrop'; w.style.display = 'flex'; w.style.zIndex = '9999';
+    w.innerHTML = '<div class="modal"><h2 style="font-size:21px">' + title + '</h2>' + (text ? '<p>' + text + '</p>' : '')
+      + '<div style="display:flex;gap:10px"><button class="modal-btn info" style="flex:1" data-y>✅ Ano</button><button class="modal-btn secondary" style="flex:1" data-n>Ne</button></div></div>';
+    document.body.appendChild(w);
+    var done = function(v){ w.remove(); setTimeout(focusWedge, 60); res(v); };
+    w.querySelector('[data-y]').onclick = function(){ done(true); };
+    w.querySelector('[data-n]').onclick = function(){ done(false); };
+  });
+}
+async function invEndFinish() {
   closeModal('modal-inv-end');
   if (intlV) {
-    var exp = confirm('Stáhnout CSV s výsledkem?');
+    var exp = await ynAsk('📥 Stáhnout CSV?', 'Chceš si stáhnout CSV s výsledkem?');
     if (exp) exportIntlCSV();
     var lid0 = intlV.id;
     if (!obDeferDrop(function(o){ return o.kind === 'inv_list_active' && String(o.list_id) === String(lid0); })) obSubmit({ kind: 'inv_complete', list_id: intlV.id, user: currentUser, at: new Date().toISOString() });
@@ -4491,7 +4507,7 @@ function invEndFinish() {
     return;
   }
   if (!rows.length) { eanSessionEnd(true); eanCount = false; eanIntl = false; snMode = false; kitMode = false; stopCam(); refreshModeUI(); showInvMenu(); return; }
-  if (confirm('Stáhnout CSV s výsledkem?')) exportCSV();
+  if (await ynAsk('📥 Stáhnout CSV?', 'Chceš si stáhnout CSV s výsledkem?')) exportCSV();
   eanSessionEnd(false);
   rows = []; expectingLoc = false; pendingEAN = null; eanCount = false; eanIntl = false; snMode = false; kitMode = false;
   locPill.style.display = 'none';
@@ -4834,7 +4850,9 @@ var KIT_PARTS = [];
 function kitSetN(n) { n = Math.max(1, Math.min(10, n | 0)); KIT_PARTS = []; for (var i = 1; i <= n; i++) KIT_PARTS.push({ k: 'P' + i, t: 'Kód ' + i, i: '#' + i }); }
 kitSetN(3);
 function kitCodeOk(c) { return /^(SN|MAT)/i.test(c); }
-var kitMode = false, kitCur = null, kitSets = [], kitSeen = {};
+var kitMode = false, kitCur = null, kitSets = [], kitSeen = {}, kitOrder = '', kitTarget = 0;
+function kitFull() { return kitSets.filter(function(x){ return Object.keys(x.parts).length === KIT_PARTS.length; }).length; }
+function kitProgress() { if (!kitTarget) return ''; var f = kitFull(), z = kitTarget - f; return ' · ' + f + '/' + kitTarget + ' sad' + (z > 0 ? ' · zbývá ' + z : z === 0 ? ' · ✅ cíl splněn' : ' · ⚠️ ' + (-z) + ' navíc'); }
 function kitOn() { return eanCount && kitMode && !intlV; }
 function kitStep() { return kitCur ? KIT_PARTS.filter(function(p){ return kitCur.parts[p.k]; }).length : 0; }
 function kitSyncRows() { rows = kitSets.map(function(s){ return { ean: s.parts.P1 || '', loc: '', qty: Object.keys(s.parts).length, user: currentUser, timestamps: [] }; }); }
@@ -4843,7 +4861,7 @@ function updateKitPill() {
   if (!(appMode === 'inventura' && kitOn())) return;
   var nx = KIT_PARTS[kitStep()];
   p.style.display = 'block';
-  p.textContent = 'Další: ' + nx.t.toUpperCase() + ' z ' + KIT_PARTS.length + (kitCur ? '  (sada #' + kitCur.no + ')' : '');
+  p.textContent = 'Další: ' + nx.t.toUpperCase() + ' z ' + KIT_PARTS.length + (kitCur ? '  (sada #' + kitCur.no + ')' : '') + (kitTarget ? '  · ' + kitFull() + '/' + kitTarget : '');
   p.classList.add('kit');
   document.getElementById('cam-wrap').classList.add('haspill');
   p.classList.toggle('empty', kitStep() > 0);
@@ -4863,8 +4881,11 @@ async function handleKitCode(code) {
   if (/^SN/.test(c)) kitSeen[c] = { no: kitCur.no, t: part.t };
   kitSend(kitCur, part.k, c, 1);
   if (kitStep() === KIT_PARTS.length) {
-    beepOk(); setStatus('✅ Sada #' + kitCur.no + ' kompletní' + (KIT_PARTS.length > 1 ? ' · naskenuj KÓD 1 další sady' : ''));
     kitCur = null;
+    var f = kitFull();
+    if (kitTarget && f === kitTarget) { beepOk(); setTimeout(beepOk, 180); setStatus('✅ Cíl splněn – ' + f + ' kompletních sad' + (kitOrder ? ' k objednávce ' + kitOrder : '') + ' · zkontroluj a dej Dokončit'); }
+    else if (kitTarget && f > kitTarget) { beepWarn(); setStatus('⚠️ Sada #' + f + ' je navíc – cíl byl ' + kitTarget + ' sad'); }
+    else { beepOk(); setStatus('✅ Sada #' + kitSets[kitSets.length - 1].no + ' kompletní' + kitProgress() + (KIT_PARTS.length > 1 ? ' · naskenuj KÓD 1 další sady' : '')); }
   } else {
     setStatus(part.t + ': ' + c + ' · teď naskenuj ' + KIT_PARTS[kitStep()].t.toUpperCase());
   }
@@ -4893,15 +4914,46 @@ function kitDelete(no) {
   kitSyncRows(); renderTable(); refreshModeUI();
   setStatus('🗑 Sada #' + no + ' smazána');
 }
+async function kitEditSet(no) {
+  var set = kitSets.find(function(s){ return s.no === no; }); if (!set) return;
+  var v = await tkLineSheet({ title: '✏️ Sada #' + no, sub: 'Oprav kód a ulož. Prázdné pole = díl chybí.',
+    fields: KIT_PARTS.map(function(p, i){ return { k: p.k, label: p.t, v: set.parts[p.k] || '', focus: i === 0 }; }),
+    okText: '💾 Uložit sadu', extra: '🗑 Smazat celou sadu',
+    validate: function(x){
+      for (var i = 0; i < KIT_PARTS.length; i++) {
+        var p = KIT_PARTS[i], c = String(x[p.k] || '').trim().toUpperCase();
+        if (!c) continue;
+        if (!kitCodeOk(c)) return p.t + ': kód musí začínat SN nebo MAT';
+        if (/^SN/.test(c) && kitSeen[c] && kitSeen[c].no !== no) return p.t + ': ' + c + ' už je v sadě #' + kitSeen[c].no;
+      }
+      return '';
+    } });
+  if (!v) return;
+  if (v._extra) { kitSets.indexOf(set) >= 0 && (function(){ KIT_PARTS.forEach(function(p){ var sn = set.parts[p.k]; if (sn) { delete kitSeen[sn]; kitSend(set, p.k, sn, -1); } }); kitSets.splice(kitSets.indexOf(set), 1); if (kitCur === set) kitCur = null; })(); kitSyncRows(); renderTable(); refreshModeUI(); setStatus('🗑 Sada #' + no + ' smazána' + kitProgress()); return; }
+  var changed = 0;
+  KIT_PARTS.forEach(function(p){
+    var old = set.parts[p.k] || '', c = String(v[p.k] || '').trim().toUpperCase();
+    if (old === c) return;
+    changed++;
+    if (old) { kitSend(set, p.k, old, -1); if (kitSeen[old] && kitSeen[old].no === no) delete kitSeen[old]; delete set.parts[p.k]; }
+    if (c) { set.parts[p.k] = c; kitSend(set, p.k, c, 1); if (/^SN/.test(c)) kitSeen[c] = { no: no, t: p.t }; }
+  });
+  if (!changed) return;
+  if (!Object.keys(set.parts).length) { kitSets.splice(kitSets.indexOf(set), 1); if (kitCur === set) kitCur = null; }
+  else if (Object.keys(set.parts).length < KIT_PARTS.length && !kitCur) kitCur = set;   // neúplná -> další sken doplní chybějící díl
+  else if (kitCur === set && Object.keys(set.parts).length === KIT_PARTS.length) kitCur = null;
+  beepOk(); kitSyncRows(); renderTable(); refreshModeUI();
+  setStatus('✏️ Sada #' + no + ' upravena' + kitProgress() + (kitCur ? ' · další sken doplní ' + KIT_PARTS[kitStep()].t.toUpperCase() + ' sady #' + kitCur.no : ''));
+}
 function renderKitTable() {
   var empty = document.getElementById('empty-state'), table = document.getElementById('main-table'), tbody = document.getElementById('tableBody');
-  document.getElementById('table-head-row').innerHTML = '<th>#</th><th>Kódy (' + KIT_PARTS.length + ' / sada)</th><th style="text-align:right"><button class="qty-btn" title="Vrátit poslední sken" onclick="kitUndo()">↩️</button></th>';
+  document.getElementById('table-head-row').innerHTML = '<th>#</th><th>Kódy (' + KIT_PARTS.length + ' / sada)' + (kitTarget ? ' · <span style="color:' + (kitFull() >= kitTarget ? '#0a7c4e' : 'inherit') + '">' + kitFull() + '/' + kitTarget + '</span>' : '') + (kitOrder ? '<br><small style="text-transform:none">obj. ' + escHtml(kitOrder) + '</small>' : '') + '</th><th style="text-align:right"><button class="qty-btn" title="Vrátit poslední sken" onclick="kitUndo()">↩️</button></th>';
   if (!kitSets.length) { empty.style.display = 'block'; table.style.display = 'none'; updateKitPill(); return; }
   empty.style.display = 'none'; table.style.display = 'table';
   tbody.innerHTML = kitSets.slice().sort(function(a, b){ return b._t - a._t; }).map(function(s){
     var done = Object.keys(s.parts).length === KIT_PARTS.length;
     var lines = KIT_PARTS.map(function(p){ return '<div style="white-space:nowrap">' + (KIT_PARTS.length > 1 ? '<b style="color:var(--muted)">' + p.i + '</b> ' : '') + (s.parts[p.k] ? escHtml(s.parts[p.k]) : '<span style="color:var(--warning)">— chybí —</span>') + '</div>'; }).join('');
-    return '<tr style="background:' + (done ? '#e8f6ef' : '#fff8e6') + '"><td class="qty-cell">' + s.no + '</td><td class="ean-cell" style="font-size:13px;line-height:1.5">' + lines + '</td>' +
+    return '<tr style="background:' + (done ? '#e8f6ef' : '#fff8e6') + '"><td class="qty-cell" onclick="kitEditSet(' + s.no + ')" style="cursor:pointer">' + s.no + '</td><td class="ean-cell" onclick="kitEditSet(' + s.no + ')" style="font-size:13px;line-height:1.5;cursor:pointer">' + lines + '<div style="font-size:11px;color:var(--muted)">✏️ klepni pro úpravu</div></td>' +
       '<td class="acts-cell"><button class="qty-btn minus" onclick="kitDelete(' + s.no + ')">−</button></td></tr>';
   }).join('');
   document.getElementById('table-area').scrollTop = 0;
@@ -4933,7 +4985,7 @@ function startEanCount(withLoc, intl, sn, kit, doc) {
   useLocation = withLoc;
   eanIntl = !!intl; intlSeen = {}; intlFull = null;
   snMode = !!sn; snProduct = ''; snSeen = {}; snLog = []; snDoc = (sn && doc) ? doc : null;
-  kitMode = !!kit; kitCur = null; kitSets = []; kitSeen = {};
+  kitMode = !!kit; kitCur = null; kitSets = []; kitSeen = {}; if (!kit) { kitOrder = ''; kitTarget = 0; }
   if (kitMode) { useLocation = false; rows = []; }
   if (snMode) useLocation = false;
   expectingLoc = false; pendingEAN = null;
@@ -4943,14 +4995,14 @@ function startEanCount(withLoc, intl, sn, kit, doc) {
   else if (snMode) { setRoom(''); loadFreeLocs(); loadSnProducts(); updateSnPill(); setTimeout(function(){ openRoomModal(); }, 300); }
   if (intl) { setRoom(''); loadFreeLocs(); loadFreeExport(); setTimeout(function(){ openRoomModal(); }, 300); }
   renderTableHead(); renderTable(); refreshModeUI(); updateScanBtn();
-  setStatus((kitMode ? '📦 Průša dobalování · ' + KIT_PARTS.length + ' kódů na sadu · naskenuj KÓD 1' : (snMode && snDoc) ? '🏷️ S/N k dokladu ' + snDoc.num + (snDoc.type ? (snDoc.type === 'receipt' ? ' (příjem' : ' (výdejka') + (snDoc.exp ? ', ' + snDoc.exp + ' ks' : '') + ')' : ' (mimo WMS)') + ' · naskenuj EAN produktu, pak sériová čísla' : snMode ? '🏷️ EAN + lokace + S/N · naskenuj LOKACI, pak EAN a sériová čísla' : eanIntl ? '🌍 Mezinárodka · naskenuj LOKACI, pak jen zásilky' : (withLoc ? '📍 Inventura EAN + lokace' : '🔢 Inventura – jen EAN')) + ' · spouštím kameru');
+  setStatus((kitMode ? '📦 Průša dobalování · ' + KIT_PARTS.length + ' kódů na sadu' + (kitOrder ? ' · obj. ' + kitOrder : '') + (kitTarget ? ' · cíl ' + kitTarget + ' sad' : '') + ' · naskenuj KÓD 1' : (snMode && snDoc) ? '🏷️ S/N k dokladu ' + snDoc.num + (snDoc.type ? (snDoc.type === 'receipt' ? ' (příjem' : ' (výdejka') + (snDoc.exp ? ', ' + snDoc.exp + ' ks' : '') + ')' : ' (mimo WMS)') + ' · naskenuj EAN produktu, pak sériová čísla' : snMode ? '🏷️ EAN + lokace + S/N · naskenuj LOKACI, pak EAN a sériová čísla' : eanIntl ? '🌍 Mezinárodka · naskenuj LOKACI, pak jen zásilky' : (withLoc ? '📍 Inventura EAN + lokace' : '🔢 Inventura – jen EAN')) + ' · spouštím kameru');
   initCamera();
 }
 function eanSessionStart(withLoc) {
   eanSession = obUid();
   var d = new Date();
   var row = { session_uid: eanSession, kind: kitMode ? 'prusa' : (snMode && snDoc) ? 'doc_sn' : snMode ? 'ean_loc_sn' : (withLoc ? 'ean_loc' : 'ean'), status: 'active',
-    name: (kitMode ? 'Průša dobalování (' + KIT_PARTS.length + ' kódů)' : (snMode && snDoc) ? 'S/N ' + snDoc.num : snMode ? 'EAN + lokace + S/N' : eanIntl ? 'Mezinárodka' : (withLoc ? 'EAN + lokace' : 'Jen EAN')) + ' · ' + currentUser + ' · ' + d.toLocaleString('cs-CZ', { day:'numeric', month:'numeric', year:'numeric', hour:'2-digit', minute:'2-digit' }),
+    name: (kitMode ? 'Průša dobalování (' + KIT_PARTS.length + ' kódů)' + (kitOrder ? ' · obj. ' + kitOrder : '') + (kitTarget ? ' · cíl ' + kitTarget + ' sad' : '') : (snMode && snDoc) ? 'S/N ' + snDoc.num : snMode ? 'EAN + lokace + S/N' : eanIntl ? 'Mezinárodka' : (withLoc ? 'EAN + lokace' : 'Jen EAN')) + ' · ' + currentUser + ' · ' + d.toLocaleString('cs-CZ', { day:'numeric', month:'numeric', year:'numeric', hour:'2-digit', minute:'2-digit' }),
     started_by: currentUser, started_at: d.toISOString() };
   if (currentDcId != null) row.dc_id = currentDcId;
   var sid = eanSession;
@@ -4966,11 +5018,11 @@ function eanSessionEnd(empty) {
   eanSession = null;
   obSubmit(op).catch(function(){});
 }
-function finishEanCount() {
+async function finishEanCount() {
   if (!rows.length) { eanSessionEnd(true); eanCount = false; snMode = false; kitMode = false; stopCam(); refreshModeUI(); showInvMenu(); return; }
   var pcs = rows.reduce(function(a, r){ return a + r.qty; }, 0);
   if (!confirm('Ukončit inventuru? Naskenováno ' + rows.length + ' řádků, ' + pcs + ' ks. Skeny jsou uložené na serveru (WMS → Skeny)' + (OB.count ? ', ' + OB.count + ' čeká na odeslání.' : '.'))) return;
-  if (confirm('Stáhnout CSV s výsledkem?')) exportCSV();
+  if (await ynAsk('📥 Stáhnout CSV?', 'Chceš si stáhnout CSV s výsledkem?')) exportCSV();
   eanSessionEnd(false);
   rows = []; expectingLoc = false; pendingEAN = null; eanCount = false; eanIntl = false; snMode = false; kitMode = false;
   locPill.style.display = 'none';
