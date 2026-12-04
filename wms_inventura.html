@@ -366,10 +366,10 @@ async function loadInvPage(quiet){
   var sess=all.filter(isEanInv).map(function(l){return l.session_uid;}).filter(Boolean);
   var scanCnt={}, scanPcs={};
   if(sess.length){
-    var sr=await supa.from('scans').select('inv_session,quantity,location,placement_mode').in('inv_session',sess);
+    // souhrn počítá databáze (dřív se stahovaly všechny skeny a nad 1000 řádků nejnovější inventury ukazovaly 0)
+    var sr=await supa.rpc('wms_inv_session_counts',{p_sessions:sess});
     KIT_SETS={};
-    (sr.data||[]).forEach(function(r){scanCnt[r.inv_session]=(scanCnt[r.inv_session]||0)+1;scanPcs[r.inv_session]=(scanPcs[r.inv_session]||0)+(Number(r.quantity)||1);
-      if(r.placement_mode==='inv_kit3'&&(r.location==='PRINTER'||r.location==='P1'))KIT_SETS[r.inv_session]=(KIT_SETS[r.inv_session]||0)+(Number(r.quantity)||1);});
+    (sr.data||[]).forEach(function(r){scanCnt[r.inv_session]=Number(r.cnt)||0;scanPcs[r.inv_session]=Number(r.pcs)||0;if(Number(r.kit_sets))KIT_SETS[r.inv_session]=Number(r.kit_sets);});
   }
   SCAN_PCS=scanPcs;
   var uploaded=all.filter(function(l){return l.status==='uploaded'||!l.status;});
@@ -499,13 +499,25 @@ function isEanInv(l){ return !!l && (l.kind==='ean'||l.kind==='ean_loc'||l.kind=
 function isKitInv(l){ return !!l && (l.kind==='kit3'||l.kind==='prusa'); }
 function pcsLabel(l){ return isKitInv(l)?(KIT_SETS[l.session_uid]||0)+' sad':(SCAN_PCS[l.session_uid]||0)+' ks'; }
 var KIT_SETS={}, SCAN_PCS={};
+// všechny skeny jedné inventury po stránkách (databáze vrací max. 1000 řádků na dotaz)
+async function invScansAll(sel,sid){
+  var out=[],from=0,step=1000;
+  while(true){
+    var r=await supa.from('scans').select(sel).eq('inv_session',sid).order('scanned_at',{ascending:true}).order('id',{ascending:true}).range(from,from+step-1);
+    if(r.error)return {data:out.length?out:null,error:r.error};
+    out=out.concat(r.data||[]);
+    if(!r.data||r.data.length<step)break;
+    from+=step;
+  }
+  return {data:out,error:null};
+}
 function isSnInv(l){ return !!l && (l.kind==='ean_loc_sn'||l.kind==='doc_sn'); }
 function isIntl(l){ return !!l && l.kind==='intl'; }
 function invKindBadge(l){ if(l.kind==='prusa')return '<span class="badge badge-gray" style="margin-right:6px">📦 Průša dobalování</span>'; if(l.kind==='kit3')return '<span class="badge badge-gray" style="margin-right:6px">🖨️ Printer + Flash + Doplněk</span>'; if(l.kind==='doc_sn')return '<span class="badge badge-blue" style="margin-right:6px">🏷️ S/N k dokladu</span>'; if(l.kind==='ean_loc_sn')return '<span class="badge badge-gray" style="margin-right:6px">🏷️ EAN + lokace + S/N</span>'; if(l.kind==='intl')return '<span class="badge badge-orange" style="margin-right:6px">🌍 Mezinárodka</span>'; if((l.kind==='ean'||l.kind==='ean_loc')&&/^Mezinárodka/.test(l.name||''))return '<span class="badge badge-orange" style="margin-right:6px">🌍 Mezinárodka (volná)</span>'; return l.kind==='ean_loc'?'<span class="badge badge-gray" style="margin-right:6px">📍 EAN + lokace</span>':(l.kind==='ean'?'<span class="badge badge-gray" style="margin-right:6px">🔢 Jen EAN</span>':''); }
 var EAN_COLS=['EAN','Lokace','Množství','Skenů','Uživatelé','První sken','Poslední sken'];
 var KIT_COLS=['Sada','Printer','Flash','Doplněk','Kompletní','Uživatel','Čas'];
 async function fetchKitExportRows(l){
-  var r=await supa.from('scans').select('ean,location,quantity,serial_no,scanned_at,profiles(name)').eq('inv_session',l.session_uid).order('scanned_at',{ascending:true});
+  var r=await invScansAll('ean,location,quantity,serial_no,scanned_at,profiles(name)',l.session_uid);
   var g={}, order=[], net={};
   (r.data||[]).forEach(function(x){
     var k=x.serial_no||'?', p=x.location||'', key=k+'|'+p+'|'+(x.ean||'');
@@ -530,7 +542,7 @@ async function fetchKitExportRows(l){
 var KIT_COLS_DYN=null;
 var SN_COLS=['EAN','Lokace','S/N','Množství','Uživatel','Čas skenu'];
 async function fetchSnExportRows(l){
-  var r=await supa.from('scans').select('ean,location,quantity,serial_no,scanned_at,profiles(name)').eq('inv_session',l.session_uid).order('scanned_at',{ascending:true});
+  var r=await invScansAll('ean,location,quantity,serial_no,scanned_at,profiles(name)',l.session_uid);
   var g={}, order=[];
   (r.data||[]).forEach(function(x){
     var sn=(x.serial_no||'').toUpperCase(), k=(x.ean||'')+'|'+(x.location||'')+'|'+(sn||'#'+'bez');
@@ -544,7 +556,7 @@ async function fetchSnExportRows(l){
 }
 var SN_DOC_COLS=['Doklad','EAN','S/N','Množství','Uživatel','Čas skenu'];
 async function fetchEanExportRows(l){
-  var r=await supa.from('scans').select('ean,location,quantity,scanned_at,profiles(name)').eq('inv_session',l.session_uid).order('scanned_at',{ascending:true});
+  var r=await invScansAll('ean,location,quantity,scanned_at,profiles(name)',l.session_uid);
   var g={}, order=[];
   (r.data||[]).forEach(function(x){
     var k=(x.ean||'')+'|'+(l.kind==='ean_loc'?(x.location||''):'');
