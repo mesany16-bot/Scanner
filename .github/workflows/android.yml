@@ -12,22 +12,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Kontrola podpisoveho klice
+        id: key
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KP: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          if [ -z "$KS" ] || [ -z "$KP" ]; then echo "::error::Chybi secrets ANDROID_KEYSTORE_B64 a ANDROID_KEY_PASS (Settings > Secrets and variables > Actions)"; exit 1; fi
-          echo "$KS" | base64 -d > "$RUNNER_TEMP/prg.jks"
+          if [ -z "$KS" ] || [ -z "$KP" ]; then echo "::warning::Chybi secrets ANDROID_KEYSTORE_B64 a ANDROID_KEY_PASS - jen zkusebni sestaveni, bez vydani"; echo "ok=0" >> $GITHUB_OUTPUT; exit 0; fi
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/prg.jks"; echo "ok=1" >> $GITHUB_OUTPUT
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v3
         with: { gradle-version: '8.7' }
+      - name: Zkusebni sestaveni (bez klice)
+        if: steps.key.outputs.ok != '1'
+        run: gradle -p android assembleDebug --no-daemon
       - name: Sestaveni APK
+        if: steps.key.outputs.ok == '1'
         env:
           PRG_KEYSTORE: ${{ runner.temp }}/prg.jks
           PRG_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: gradle -p android assembleRelease --no-daemon
       - name: Verze
+        if: steps.key.outputs.ok == '1'
         id: v
         run: |
           VC=$(grep -o 'versionCode [0-9]*' android/app/build.gradle | grep -o '[0-9]*')
@@ -35,9 +41,11 @@ jobs:
           echo "vc=$VC" >> $GITHUB_OUTPUT; echo "vn=$VN" >> $GITHUB_OUTPUT
           cp android/app/build/outputs/apk/release/app-release.apk prg-scanner.apk
       - name: Vydani (GitHub Release)
+        if: steps.key.outputs.ok == '1'
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           TAG="android-v${{ steps.v.outputs.vc }}"
           gh release view "$TAG" >/dev/null 2>&1 && gh release upload "$TAG" prg-scanner.apk --clobber || gh release create "$TAG" prg-scanner.apk --title "PRG Scanner ${{ steps.v.outputs.vn }} (Android)" --notes "Aplikace PRG Scanner pro Android. Obsah scanneru se aktualizuje sam z webu." --latest
       - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.ok == '1'
         with: { name: prg-scanner-apk, path: prg-scanner.apk }
