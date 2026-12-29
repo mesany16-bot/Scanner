@@ -2136,7 +2136,7 @@ var currentUser = '';
 var useLocation = false;
 var eanIntl = false;
 var intlSeen = {}, intlFull = null; // Mezinárodka: už naskenované celé štítky (s +pořadím)    // Mezinárodka: z kódu se bere jen část před „+“ (číslo zásilky bez pořadí kusu)
-var APP_VERSION = '5-74';
+var APP_VERSION = '5-75';
 var eanCount = false;   // Inventory Tool: počítání EAN (s lokací nebo bez)
 var eanSession = null;  // session_uid volné inventury EAN – na serveru jako řádek inventory_lists (kind ean / ean_loc)
 var expectingLoc = false;
@@ -6360,6 +6360,8 @@ function exportCSV() {
 }
 
 function downloadCSV(csv, prefix) {
+  var fname = prefix+'_'+new Date().toISOString().slice(0,10)+'.csv';
+  if (window.PRGAndroid && PRGAndroid.saveFile) { try { PRGAndroid.saveFile(fname, 'text/csv', csv); return; } catch(e) {} }   // aplikace PRG Scanner (Android)
   var a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
   a.download = prefix+'_'+new Date().toISOString().slice(0,10)+'.csv';
